@@ -180,6 +180,32 @@ async function resolveRequestAuth(
   return auth;
 }
 
+const temperatureUnsupportedModels = new Set<string>();
+
+function getModelTemperatureKey(model: unknown): string | undefined {
+  const record = toRecord(model);
+  const id = typeof record.id === "string" && record.id ? record.id : undefined;
+  if (!id) {
+    return undefined;
+  }
+  const provider = typeof record.provider === "string" && record.provider ? record.provider : "";
+  return `${provider}/${id}`;
+}
+
+function supportsTemperature(model: unknown): boolean {
+  const record = toRecord(model);
+  if (toRecord(record.compat).supportsTemperature === false) {
+    return false;
+  }
+  const key = getModelTemperatureKey(model);
+  return !key || !temperatureUnsupportedModels.has(key);
+}
+
+function isTemperatureError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /temperature/i.test(message);
+}
+
 export async function classifyAction(
   ctx: ExtensionContextLike,
   config: AutoReviewConfig,
@@ -209,31 +235,52 @@ export async function classifyAction(
     auth.headers = headers;
   }
 
-  const response = await withTimeout(
-    completeSimple(model, {
-      systemPrompt: buildSystemPrompt(config),
-      messages: [{
-        role: "user",
-        content: buildProjectedContext(ctx, subject),
-        timestamp: Date.now(),
-      }],
-    }, {
-      temperature: 0,
-      ...auth,
-    }),
-    config.classifierTimeoutSeconds * 1000,
-  );
+  const context = {
+    systemPrompt: buildSystemPrompt(config),
+    messages: [{
+      role: "user",
+      content: buildProjectedContext(ctx, subject),
+      timestamp: Date.now(),
+    }],
+  };
+  const timeoutMs = config.classifierTimeoutSeconds * 1000;
 
-  const responseText = extractAssistantText(response);
-  if (!responseText) {
-    const responseRecord = toRecord(response);
-    const upstreamError = typeof responseRecord.errorMessage === "string"
-      ? responseRecord.errorMessage.trim()
-      : "";
-    if (upstreamError) {
-      throw new Error(`Classifier request failed: ${upstreamError}`);
+  const invoke = async (includeTemperature: boolean): Promise<string> => {
+    const requestOptions: Record<string, unknown> = includeTemperature
+      ? { temperature: 0, ...auth }
+      : { ...auth };
+    const response = await withTimeout(
+      completeSimple(model, context, requestOptions),
+      timeoutMs,
+    );
+    const responseText = extractAssistantText(response);
+    if (!responseText) {
+      const responseRecord = toRecord(response);
+      const upstreamError = typeof responseRecord.errorMessage === "string"
+        ? responseRecord.errorMessage.trim()
+        : "";
+      if (upstreamError) {
+        throw new Error(`Classifier request failed: ${upstreamError}`);
+      }
+      throw new Error("Classifier returned no text.");
     }
-    throw new Error("Classifier returned no text.");
+    return responseText;
+  };
+
+  // Some models, including openai-codex, do not support the temperature parameter. If the classifier fails with a temperature error, retry without it and mark the model as unsupported for future calls.
+  const useTemperature = supportsTemperature(model);
+  let responseText: string;
+  try {
+    responseText = await invoke(useTemperature);
+  } catch (error) {
+    if (!useTemperature || !isTemperatureError(error)) {
+      throw error;
+    }
+    const key = getModelTemperatureKey(model);
+    if (key) {
+      temperatureUnsupportedModels.add(key);
+    }
+    responseText = await invoke(false);
   }
   return parseReviewDecision(responseText);
 }
