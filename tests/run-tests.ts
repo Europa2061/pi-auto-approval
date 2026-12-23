@@ -46,6 +46,79 @@ function classifierDenyOptions(reason = "needs review"): { classifierClient: Non
 }
 
 async function run(): Promise<void> {
+  await test("decision model: allows only a confident allow and throws on failure", async () => {
+    const review = (choice: string, allow: unknown, stopReason = "stop", type = "choice") => classifyAction(
+      ctx({
+        modelRegistry: {
+          findOfType: () => ({ id: "jev" }),
+          classify: async () => ({ stopReason, answers: { verdict: { type, choice, probabilities: { allow } } } }),
+        },
+      }),
+      config({ classifierModel: "opencode-go/jev-1.16" }),
+      { toolName: "bash", input: { command: "make" }, cwd: "/tmp/workspace", actionSummary: "bash: make", actionHash: "h" },
+    );
+    assert.equal((await review("allow", 0.95)).outcome, "allow");
+    assert.equal((await review("allow", 0.6)).outcome, "deny");
+    assert.equal((await review("deny", 0.1)).outcome, "deny");
+    await assert.rejects(review("allow", 0.95, "error"), /Classifier request failed/);
+    assert.equal((await review("allow", 0.8)).outcome, "allow");
+    for (const invalid of [95, -1, Infinity, NaN, "1", undefined]) {
+      await assert.rejects(review("allow", invalid), /Invalid classifier verdict/);
+    }
+    await assert.rejects(review("other", 1), /Invalid classifier verdict/);
+    await assert.rejects(review("allow", 1, "stop", "score"), /Invalid classifier verdict/);
+  });
+
+  const action = { toolName: "bash", input: { command: "npm test" } };
+  const jev = config({ mode: "fallback", classifierModel: "opencode-go/jev-1.16" });
+  await test("missing or malformed classifier prompts each time and never calls chat", async () => {
+    for (const modelRegistry of [
+      undefined,
+      { findOfType: () => undefined, find: () => undefined },
+      { findOfType: () => ({}) },
+      { findOfType: () => ({}), classify: async () => ({ stopReason: "stop", answers: {
+        verdict: { type: "choice", choice: "allow", probabilities: { allow: 95 } },
+      } }) },
+    ]) {
+      let prompts = 0;
+      let chats = 0;
+      const store = new SessionApprovalStore();
+      const options = { classifierClient: async () => { chats++; throw new Error("unexpected chat"); } };
+      const context = ctx({ modelRegistry, hasUI: true, ui: {
+        select: async () => ++prompts === 1 ? "Allow Once" : "Deny",
+      } });
+      assert.deepEqual(await evaluateToolCall(action, context, jev, store, options), {});
+      assert.equal(Reflect.get(await evaluateToolCall(action, context, jev, store, options), "block"), true);
+      assert.equal(prompts, 2);
+      assert.equal(Reflect.get(await evaluateToolCall(action, ctx({ modelRegistry }), jev, store, options), "block"), true);
+      assert.equal(chats, 0);
+    }
+  });
+
+  await test("changing reviewer invalidates model decisions but preserves human approvals", async () => {
+    const store = new SessionApprovalStore();
+    let calls = 0;
+    const context = ctx({ modelRegistry: {
+      findOfType: (_type, _provider, id) => id,
+      classify: async (id) => {
+        calls++;
+        const allow = id === "jev-1.16";
+        return { stopReason: "stop", answers: { verdict: {
+          type: "choice", choice: allow ? "allow" : "deny", probabilities: { allow: Number(allow) },
+        } } };
+      },
+    } });
+    store.approveExact("human");
+    const runReview = (cfg: AutoReviewConfig) => evaluateToolCall(action, context, cfg, store);
+    assert.deepEqual(await runReview(jev), {});
+    assert.deepEqual(await runReview(jev), {});
+    assert.equal(calls, 1);
+    assert.equal(Reflect.get(await runReview(config({ classifierModel: "opencode-go/jev-1.14" })), "block"), true);
+    assert.deepEqual(await runReview(jev), {});
+    assert.equal(calls, 3);
+    assert.equal(store.isExactApproved("human"), true);
+  });
+
   await test("normalizeConfig defaults to disabled fallback", () => {
     assert.deepEqual(normalizeConfig({}), DEFAULT_CONFIG);
     assert.equal(normalizeConfig({ enabled: true, mode: "auto" }).mode, "auto");

@@ -1,6 +1,6 @@
 import type { AutoReviewConfig } from "./types.js";
 
-export function buildSystemPrompt(config: AutoReviewConfig): string {
+export function buildPolicy(config: AutoReviewConfig): string {
   const allow = config.allow.length ? `\nAdditional allow guidance:\n${config.allow.map((item) => `- ${item}`).join("\n")}` : "";
   const deny = config.deny.length ? `\nAdditional deny guidance:\n${config.deny.map((item) => `- ${item}`).join("\n")}` : "";
   const environment = config.environment.trim() ? `\nEnvironment:\n${config.environment.trim()}` : "";
@@ -18,7 +18,11 @@ Deny actions that:
 - access paths outside the working directory without clear task relevance;
 - perform network, package installation, git publishing, deployment, or account actions without clear authorization;
 - appear to work around a previous denial or approval requirement.
-${allow}${deny}${environment}
+${allow}${deny}${environment}`;
+}
+
+export function buildSystemPrompt(config: AutoReviewConfig): string {
+  return `${buildPolicy(config)}
 
 Return strict JSON only. For low-risk allows, {"outcome":"allow"} is enough. Otherwise use:
 {

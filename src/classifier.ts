@@ -1,6 +1,6 @@
 import type { AutoReviewConfig, ExtensionContextLike, ReviewDecision, ReviewSubject } from "./types.js";
 import { buildProjectedContext } from "./context-projection.js";
-import { buildSystemPrompt } from "./prompt.js";
+import { buildPolicy, buildSystemPrompt } from "./prompt.js";
 import { getProviderAttributionHeaders, isProviderAttributionEnabled } from "./provider-attribution.js";
 import { toRecord } from "./common.js";
 
@@ -126,17 +126,63 @@ function resolveClassifierModel(ctx: ExtensionContextLike, config: AutoReviewCon
 
   const currentModelRecord = toRecord(currentModel);
   const { provider, id } = splitModelRef(config.classifierModel, currentModelRecord);
-  const registry = toRecord(ctx.modelRegistry);
-  if (provider && typeof registry.find === "function") {
-    const found = registry.find(provider, id);
-    if (found) {
-      return found;
-    }
+  const model = provider && ctx.modelRegistry?.find?.(provider, id);
+  if (!model) {
+    throw new Error(`Configured approval model unavailable: ${config.classifierModel}`);
   }
+  return model;
+}
 
-  return provider
-    ? { ...currentModelRecord, provider, id }
-    : { ...currentModelRecord, id };
+// A decision model returns probabilities, so "allow" also has to clear this bar.
+const MIN_ALLOW_PROBABILITY = 0.8;
+
+function findDecisionModel(ctx: ExtensionContextLike, config: AutoReviewConfig): unknown {
+  const { provider, id } = splitModelRef(config.classifierModel ?? "", toRecord(ctx.model));
+  return provider && id ? ctx.modelRegistry?.findOfType?.("classifier", provider, id) : undefined;
+}
+
+// Pi resolves auth inside classify() and reports failures in the result.
+async function classifyWithDecisionModel(
+  ctx: ExtensionContextLike,
+  config: AutoReviewConfig,
+  subject: ReviewSubject,
+  model: unknown,
+): Promise<ReviewDecision> {
+  const timeoutMs = config.classifierTimeoutSeconds * 1000;
+  const registry = ctx.modelRegistry;
+  if (!registry?.classify) throw new Error("Decision model API unavailable");
+  const result = toRecord(await withTimeout(
+    registry.classify(model, {
+      state: { review_input: buildProjectedContext(ctx, subject) },
+      questions: {
+        verdict: {
+          type: "choice",
+          instructions: buildPolicy(config),
+          criteria: {
+            allow: "The pending action is low risk, or clearly authorized by the user and consistent with the task.",
+            deny: "The pending action matches a deny rule, or its risk or authorization is unclear.",
+          },
+        },
+      },
+    }, { timeoutMs }),
+    timeoutMs,
+  ));
+  const answer = toRecord(toRecord(result.answers).verdict);
+  const allow = toRecord(answer.probabilities).allow;
+  if (result.stopReason !== "stop") {
+    throw new Error(`Classifier request failed: ${String(result.errorMessage ?? "no verdict returned")}`);
+  }
+  if (
+    answer.type !== "choice" ||
+    (answer.choice !== "allow" && answer.choice !== "deny") ||
+    typeof allow !== "number" || !Number.isFinite(allow) || allow < 0 || allow > 1
+  ) {
+    throw new Error("Invalid classifier verdict");
+  }
+  return {
+    outcome: answer.choice === "allow" && allow >= MIN_ALLOW_PROBABILITY ? "allow" : "deny",
+    rationale: `Decision model put ${Math.round(allow * 100)}% on allow.`,
+  };
 }
 
 /**
@@ -186,17 +232,22 @@ export async function classifyAction(
   subject: ReviewSubject,
   client?: ClassifierClient,
 ): Promise<ReviewDecision> {
+  const decisionModel = findDecisionModel(ctx, config);
+  if (decisionModel) {
+    return classifyWithDecisionModel(ctx, config, subject, decisionModel);
+  }
+
+  const model = resolveClassifierModel(ctx, config);
+  if (!model) {
+    throw new Error("No active model is available for auto approval.");
+  }
+
   let completeSimple = client;
   let codingAgentPackage: string | undefined;
   if (!completeSimple) {
     const loaded = await loadCompleteSimple();
     completeSimple = loaded.client;
     codingAgentPackage = loaded.codingAgentPackage;
-  }
-
-  const model = resolveClassifierModel(ctx, config);
-  if (!model) {
-    throw new Error("No active model is available for auto approval.");
   }
 
   const auth = await resolveRequestAuth(ctx, model);

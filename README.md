@@ -167,6 +167,8 @@ By default, the approval classifier uses the current Pi session model. Use `/aut
 
 The selected value is stored as `classifierModel` in `config.jsonc`. `null` means "use the current session model".
 
+On Pi versions with classifier support, you can select a decision model such as `opencode-go/jev-1.16`. It must choose `allow` with at least 80% probability to approve automatically. Configured models must resolve in Pi's registry. Unavailable models, invalid verdicts and low confidence prompt you in fallback mode with a UI and block otherwise. Switching reviewers clears cached model decisions and preserves explicit session approvals.
+
 ## References
 
 This extension is an independent Pi package. Its approval workflow and terminal interaction design were informed by OpenAI Codex CLI and Claude Code-style coding-agent permission flows.

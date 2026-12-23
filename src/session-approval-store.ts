@@ -2,7 +2,8 @@ import type { ReviewDecision } from "./types.js";
 
 export class SessionApprovalStore {
   private readonly approvedExactActions = new Set<string>();
-  private readonly classifierDecisions = new Map<string, ReviewDecision>();
+  private classifierModel?: string;
+  private classifierDecisions = new Map<string, ReviewDecision>();
   private consecutiveDenials = 0;
 
   approveExact(actionHash: string): void {
@@ -14,12 +15,13 @@ export class SessionApprovalStore {
     return this.approvedExactActions.has(actionHash);
   }
 
-  getCachedDecision(actionHash: string): ReviewDecision | undefined {
-    return this.classifierDecisions.get(actionHash);
-  }
-
-  cacheDecision(actionHash: string, decision: ReviewDecision): void {
-    this.classifierDecisions.set(actionHash, decision);
+  decisionsFor(model: string): Map<string, ReviewDecision> {
+    if (model !== this.classifierModel) {
+      this.classifierModel = model;
+      // In-flight reviews keep the old map and cannot populate the new cache.
+      this.classifierDecisions = new Map();
+    }
+    return this.classifierDecisions;
   }
 
   recordDenial(): number {
@@ -33,7 +35,7 @@ export class SessionApprovalStore {
 
   clear(): void {
     this.approvedExactActions.clear();
-    this.classifierDecisions.clear();
+    this.classifierDecisions = new Map();
     this.consecutiveDenials = 0;
   }
 }
