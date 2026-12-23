@@ -134,7 +134,7 @@ function resolveClassifierModel(ctx: ExtensionContextLike, config: AutoReviewCon
 }
 
 // A decision model returns probabilities, so "allow" also has to clear this bar.
-const MIN_ALLOW_PROBABILITY = 0.8;
+const MIN_ALLOW_PROBABILITY = 0.7;
 
 function findDecisionModel(ctx: ExtensionContextLike, config: AutoReviewConfig): unknown {
   const { provider, id } = splitModelRef(config.classifierModel ?? "", toRecord(ctx.model));

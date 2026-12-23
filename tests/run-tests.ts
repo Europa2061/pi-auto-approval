@@ -62,6 +62,8 @@ async function run(): Promise<void> {
     assert.equal((await review("deny", 0.1)).outcome, "deny");
     await assert.rejects(review("allow", 0.95, "error"), /Classifier request failed/);
     assert.equal((await review("allow", 0.8)).outcome, "allow");
+    assert.equal((await review("allow", 0.7)).outcome, "allow");
+    assert.equal((await review("allow", 0.69)).outcome, "deny");
     for (const invalid of [95, -1, Infinity, NaN, "1", undefined]) {
       await assert.rejects(review("allow", invalid), /Invalid classifier verdict/);
     }
