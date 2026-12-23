@@ -63,6 +63,10 @@ export interface ExtensionContextLike {
     getError?: () => string | undefined;
     find?: (provider: string, id: string) => unknown;
     getAvailable?: () => unknown[] | Promise<unknown[]>;
+    // Decision ("classifier") models such as Jev. Absent on older Pi versions.
+    findOfType?: (type: "classifier", provider: string, id: string) => unknown;
+    getAvailableOfType?: (type: "classifier") => Promise<readonly unknown[]>;
+    classify?: (model: unknown, context: unknown, options?: Record<string, unknown>) => Promise<unknown>;
     // Resolves request auth (apiKey/headers/env) for a model the way pi's
     // normal model calls do, reading keys/headers from ~/.pi/agent/models.json,
     // auth storage, and provider env. The classifier must inject this into its

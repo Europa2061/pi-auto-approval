@@ -193,7 +193,11 @@ export async function evaluateToolCall(
     return {};
   }
 
-  const cached = store.getCachedDecision(subject.actionHash);
+  const current = toRecord(ctx.model);
+  const decisions = store.decisionsFor(JSON.stringify([
+    config.classifierModel, current.provider, config.classifierModel ? null : current.id,
+  ]));
+  const cached = decisions.get(subject.actionHash);
   if (cached) {
     if (cached.outcome === "allow") {
       store.recordNonDenial();
@@ -224,7 +228,7 @@ export async function evaluateToolCall(
   let classifierDecision: ReviewDecision | undefined;
   try {
     classifierDecision = await classifyAction(ctx, config, subject, options.classifierClient);
-    store.cacheDecision(subject.actionHash, classifierDecision);
+    decisions.set(subject.actionHash, classifierDecision);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (config.mode === "fallback" && ctx.hasUI) {

@@ -253,7 +253,10 @@ function keyMatches(keybindings: KeybindingsLike, data: string, key: string, fal
 
 async function loadModelItems(ctx: ExtensionContextLike, config: AutoReviewConfig): Promise<ModelItem[]> {
   ctx.modelRegistry?.refresh?.();
-  const available = await Promise.resolve(ctx.modelRegistry?.getAvailable?.() ?? []);
+  const available = [
+    ...await Promise.resolve(ctx.modelRegistry?.getAvailable?.() ?? []),
+    ...await ctx.modelRegistry?.getAvailableOfType?.("classifier") ?? [],
+  ];
   const currentRef = selectedModelRef(config, ctx.model);
   return sortModels(available.map(normalizeModel).filter((item): item is ModelItem => Boolean(item)), currentRef);
 }
